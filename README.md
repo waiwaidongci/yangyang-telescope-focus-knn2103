@@ -41,6 +41,25 @@ curl --fail http://127.0.0.1:18277/api/auth/login \
 
 后续请求需提供 `Authorization: Bearer <access_token>`。读接口使用 `limit`、`offset` 分页。数据名称在同一工程内唯一，重复上传相同内容返回同一批次 ID。
 
+## 巡展多站断网交接
+
+巡展借邻站参考星，原始扫描留在各站。开算时先锁定各站批次（`batch_id`、`batch_sha256`）与测况范围（`condition_range`）。在线站上报本站实扫，缺站只外带其锁定批次的测况范围，扫描不出站。
+
+- 近邻数 `parameters.neighbors` 与测距刻度（`backend/src/domain/algorithm.py` 的 `STEP_SCALES`）在交接与合库间完全共用，二者调用同一个估计器 `src/domain/federation/estimator.py`。
+- 每个待估星位先要求在线库凑够 k 个实扫近邻；再由 `partition.py` 计算各缺站范围到该星位的距离下界。只有当每个缺站的下界都不小于在线第 k 近邻距离、可证明缺站数据不会改变近邻集合时才交接，否则进入 `deferred`，等断网恢复后用原批次合并。
+- 交接刻度（`focus_steps`、`preset_step`）与复扫判定（`review`）与合库逐项一致；恢复合并在 `recover` 中对账，任何不一致都会进入 `mismatch_ids` 而非静默覆盖。
+
+| 接口 | 说明 |
+|---|---|
+| `POST /api/federation/handoffs` | 锁定快照并签发交接计划。必须带 `Idempotency-Key`，补报重试复用同一条记录，不重复发交接。 |
+| `GET /api/federation/handoffs` | 列出交接，可用 `tour_id` 过滤、`limit`/`offset` 分页。 |
+| `GET /api/federation/handoffs/{id}` | 回读锁定的各站批次/测况范围、交接与延后计划、恢复结果。 |
+| `POST /api/federation/handoffs/{id}/recover` | 各站回在线后用原批次合并复算并对账；重复恢复回读既有结果。 |
+| `GET /api/federation/handoffs/{id}/positions/{scan_id}/lineage` | 回读单个星位用到的站、近邻来源（来源、距离、刻度）与当时每个缺站的判定依据。 |
+| `POST /api/federation/handoffs/merge-preview` | 只读合库预览，不落库、不发交接，用于核对口径。 |
+
+计划内每个交接星位都带 `neighbors`（近邻 `scan_id`、`station_id`、`distance`、`focus_steps`）与 `missing_station_evidence`（缺站批次、测况范围、距离下界 `lower_bound_distance`、在线第 k 近邻距离 `kth_neighbor_distance` 与 `rules_out` 结论）。延后星位给出 `reason` 与 `blocking_stations`。领域逻辑见 `backend/src/domain/federation/`，测试见 `backend/tests/`。
+
 ## 业务发布接口
 
 审批通过后，`GET /api/runs/{id}/release/focus-adjustments` 发布流动天文台望远镜对焦的交接结果，主字段为 `focus_steps`。
